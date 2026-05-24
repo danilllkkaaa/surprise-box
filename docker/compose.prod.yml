@@ -1,0 +1,121 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    restart: always
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      TZ: ${TZ:-Asia/Almaty}
+    volumes:
+      - box-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER}']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: always
+    security_opt:
+      - no-new-privileges:true
+    command: redis-server --save 60 1 --loglevel warning --appendonly yes
+    volumes:
+      - box-redisdata:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+    restart: always
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      NODE_ENV: production
+      API_PORT: ${API_PORT:-3001}
+      API_PUBLIC_URL: ${API_PUBLIC_URL:-}
+      WEB_PUBLIC_URL: ${WEB_PUBLIC_URL:-}
+      COOKIE_DOMAIN: ${COOKIE_DOMAIN:-}
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?schema=public
+      REDIS_URL: redis://redis:6379
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET}
+      JWT_ACCESS_PRIVATE_KEY: ${JWT_ACCESS_PRIVATE_KEY}
+      JWT_ACCESS_PUBLIC_KEY: ${JWT_ACCESS_PUBLIC_KEY}
+      JWT_REFRESH_PRIVATE_KEY: ${JWT_REFRESH_PRIVATE_KEY}
+      JWT_REFRESH_PUBLIC_KEY: ${JWT_REFRESH_PUBLIC_KEY}
+      MOYSKLAD_TOKEN: ${MOYSKLAD_TOKEN}
+      MOYSKLAD_BASE_URL: ${MOYSKLAD_BASE_URL}
+      MOYSKLAD_WEBHOOK_SECRET: ${MOYSKLAD_WEBHOOK_SECRET}
+      MOYSKLAD_IP_ALLOWLIST: ${MOYSKLAD_IP_ALLOWLIST:-}
+      MOYSKLAD_WEBHOOK_REPLAY_TTL_SEC: ${MOYSKLAD_WEBHOOK_REPLAY_TTL_SEC:-300}
+      INITIAL_OWNER_EMAIL: ${INITIAL_OWNER_EMAIL}
+      INITIAL_OWNER_PASSWORD: ${INITIAL_OWNER_PASSWORD}
+      INITIAL_OWNER_PIN: ${INITIAL_OWNER_PIN}
+      TZ: ${TZ:-Asia/Almaty}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      DEFAULT_ROTATION_SKIP_COUNT: ${DEFAULT_ROTATION_SKIP_COUNT:-5}
+      DEFAULT_RESERVE_TTL_MIN: ${DEFAULT_RESERVE_TTL_MIN:-15}
+      DEFAULT_SYNC_INTERVAL_MIN: ${DEFAULT_SYNC_INTERVAL_MIN:-5}
+      DEFAULT_OFFLINE_GRACE_MIN: ${DEFAULT_OFFLINE_GRACE_MIN:-15}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    expose:
+      - '3001'
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3001/health/ready >/dev/null 2>&1 || exit 1']
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  web:
+    build:
+      context: ..
+      dockerfile: apps/web/Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:-/api/v1}
+    restart: always
+    security_opt:
+      - no-new-privileges:true
+    expose:
+      - '80'
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1/ >/dev/null 2>&1 || exit 1']
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: always
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    ports:
+      - '80:80'
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1/health/ready >/dev/null 2>&1 || exit 1']
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  box-pgdata:
+  box-redisdata:

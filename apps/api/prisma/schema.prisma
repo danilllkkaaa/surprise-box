@@ -1,0 +1,268 @@
+// Surprise Box Manager — database schema
+// PostgreSQL + Prisma
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------- Enums ----------
+
+enum Role {
+  OWNER
+  ADMIN
+  PACKER
+  VIEWER
+}
+
+enum Gender {
+  M
+  F
+  UNI
+}
+
+enum AssemblyStatus {
+  DRAFT
+  RESERVED
+  COMPLETED
+  CANCELLED
+}
+
+enum SyncJobType {
+  PULL_STOCK
+  PULL_PRODUCTS
+  PULL_CATEGORIES
+  CREATE_ORDER
+  WEBHOOK_EVENT
+}
+
+enum SyncJobStatus {
+  PENDING
+  RUNNING
+  SUCCESS
+  FAILED
+}
+
+// ---------- Auth ----------
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  pinHash      String?  @map("pin_hash")
+  role         Role
+  isActive     Boolean  @default(true) @map("is_active")
+  lastLoginAt  DateTime? @map("last_login_at")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  assemblies   Assembly[]
+  auditEntries ConfigAudit[]
+
+  @@map("users")
+}
+
+// ---------- Catalog ----------
+
+model Category {
+  id         String   @id @default(uuid())
+  msGroupId  String   @unique @map("ms_group_id")
+  name       String
+  slug       String?  @unique
+  sortOrder  Int      @default(0) @map("sort_order")
+
+  products   ProductCache[]
+  slots      Slot[]
+
+  @@map("categories")
+}
+
+model Box {
+  id           String   @id @default(uuid())
+  name         String   @unique
+  price        Decimal  @db.Decimal(14, 2)
+  marginCoef   Decimal  @default(1.0) @db.Decimal(6, 3) @map("margin_coef")
+  gender       Gender
+  isActive     Boolean  @default(true) @map("is_active")
+  isArchived   Boolean  @default(false) @map("is_archived")
+  seasonFrom   DateTime? @map("season_from")
+  seasonTo     DateTime? @map("season_to")
+  version      Int      @default(1)
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  slots        Slot[]
+  assemblies   Assembly[]
+  rotationLogs RotationLog[]
+
+  @@index([isActive, isArchived])
+  @@map("boxes")
+}
+
+model Slot {
+  id          String   @id @default(uuid())
+  boxId       String   @map("box_id")
+  categoryId  String   @map("category_id")
+  quantity    Int
+  budgetShare Decimal  @db.Decimal(6, 3) @map("budget_share")
+  position    Int      @default(0)
+
+  box         Box      @relation(fields: [boxId], references: [id], onDelete: Cascade)
+  category    Category @relation(fields: [categoryId], references: [id])
+  items       AssemblyItem[]
+
+  @@index([boxId])
+  @@map("slots")
+}
+
+model ProductCache {
+  id            String   @id @default(uuid())
+  msProductId   String   @unique @map("ms_product_id")
+  name          String
+  categoryId    String?  @map("category_id")
+  costPrice     Decimal  @db.Decimal(14, 2) @map("cost_price")
+  imageUrl      String?  @map("image_url")
+  barcode       String?  @map("barcode")
+  stockQty      Int      @default(0) @map("stock_qty")
+  receivedAt    DateTime? @map("received_at")
+  lastSyncedAt  DateTime @default(now()) @map("last_synced_at")
+  isArchived    Boolean  @default(false) @map("is_archived")
+
+  category      Category? @relation(fields: [categoryId], references: [id])
+  reservations  StockReservation[]
+  rotationLogs  RotationLog[]
+  assemblyItems AssemblyItem[]
+
+  @@index([categoryId, stockQty])
+  @@index([isArchived])
+  @@map("product_cache")
+}
+
+// ---------- Assembly ----------
+
+model Assembly {
+  id              String   @id @default(uuid())
+  boxId           String   @map("box_id")
+  boxSnapshot     Json     @map("box_snapshot")
+  packerId        String?  @map("packer_id")
+  status          AssemblyStatus @default(DRAFT)
+  startedAt       DateTime @default(now()) @map("started_at")
+  completedAt     DateTime? @map("completed_at")
+  cancelledAt     DateTime? @map("cancelled_at")
+  cancelReason    String?  @map("cancel_reason")
+  cancelNote      String?  @map("cancel_note")
+  msOrderId       String?  @map("ms_order_id")
+  idempotencyKey  String   @unique @map("idempotency_key")
+  expiresAt       DateTime? @map("expires_at")
+  planCost        Decimal  @db.Decimal(14, 2) @default(0) @map("plan_cost")
+  factCost        Decimal  @db.Decimal(14, 2) @default(0) @map("fact_cost")
+  marginPct       Decimal  @db.Decimal(6, 2) @default(0) @map("margin_pct")
+
+  box             Box      @relation(fields: [boxId], references: [id])
+  packer          User?    @relation(fields: [packerId], references: [id])
+  items           AssemblyItem[]
+  reservations    StockReservation[]
+  rotationLogs    RotationLog[]
+
+  @@index([status])
+  @@index([boxId, completedAt])
+  @@index([packerId, startedAt])
+  @@index([expiresAt])
+  @@map("assemblies")
+}
+
+model AssemblyItem {
+  id                    String   @id @default(uuid())
+  assemblyId            String   @map("assembly_id")
+  slotId                String   @map("slot_id")
+  msProductId           String   @map("ms_product_id")
+  costPrice             Decimal  @db.Decimal(14, 2) @map("cost_price")
+  wasManualReplacement  Boolean  @default(false) @map("was_manual_replacement")
+  replacedReason        String?  @map("replaced_reason")
+
+  assembly              Assembly @relation(fields: [assemblyId], references: [id], onDelete: Cascade)
+  slot                  Slot     @relation(fields: [slotId], references: [id])
+  product               ProductCache @relation(fields: [msProductId], references: [msProductId])
+
+  @@index([assemblyId])
+  @@index([msProductId])
+  @@map("assembly_items")
+}
+
+model RotationLog {
+  id          String   @id @default(uuid())
+  msProductId String   @map("ms_product_id")
+  boxId       String   @map("box_id")
+  assemblyId  String   @map("assembly_id")
+  usedAt      DateTime @default(now()) @map("used_at")
+
+  product     ProductCache @relation(fields: [msProductId], references: [msProductId])
+  box         Box      @relation(fields: [boxId], references: [id])
+  assembly    Assembly @relation(fields: [assemblyId], references: [id], onDelete: Cascade)
+
+  @@index([boxId, usedAt])
+  @@index([msProductId, usedAt])
+  @@map("rotation_logs")
+}
+
+model StockReservation {
+  id          String   @id @default(uuid())
+  msProductId String   @map("ms_product_id")
+  assemblyId  String   @map("assembly_id")
+  qty         Int
+  expiresAt   DateTime @map("expires_at")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  product     ProductCache @relation(fields: [msProductId], references: [msProductId])
+  assembly    Assembly @relation(fields: [assemblyId], references: [id], onDelete: Cascade)
+
+  @@index([msProductId, expiresAt])
+  @@index([assemblyId])
+  @@map("stock_reservations")
+}
+
+// ---------- Ops ----------
+
+model ConfigAudit {
+  id          String   @id @default(uuid())
+  entityType  String   @map("entity_type")
+  entityId    String   @map("entity_id")
+  action      String
+  diff        Json
+  actorId     String?  @map("actor_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  actor       User?    @relation(fields: [actorId], references: [id])
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+  @@map("config_audit")
+}
+
+model Settings {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("settings")
+}
+
+model SyncJob {
+  id         String   @id @default(uuid())
+  type       SyncJobType
+  status     SyncJobStatus @default(PENDING)
+  payload    Json?
+  startedAt  DateTime @default(now()) @map("started_at")
+  finishedAt DateTime? @map("finished_at")
+  error      String?
+  attempts   Int      @default(0)
+  stats      Json?
+
+  @@index([type, status])
+  @@index([startedAt])
+  @@map("sync_jobs")
+}

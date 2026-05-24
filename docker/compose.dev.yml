@@ -1,0 +1,38 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: box-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-box}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-box_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-surprise_box}
+      TZ: ${TZ:-Asia/Almaty}
+    ports:
+      - '${POSTGRES_PORT:-5432}:5432'
+    volumes:
+      - box-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-box}']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: box-redis
+    restart: unless-stopped
+    ports:
+      - '${REDIS_PORT:-6379}:6379'
+    command: redis-server --save 60 1 --loglevel warning
+    volumes:
+      - box-redisdata:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  box-pgdata:
+  box-redisdata:
